@@ -122,6 +122,50 @@ def create_long_schema(region_count, measure_count):
     return long_schema
 
 
+def create_long_schema_pyspark(region_count, measure_count):
+    from pyspark.sql.types import IntegerType, StringType
+
+    regions, sexes, measures = create_regions_sexes_measures(region_count, measure_count)
+
+    long_schema = {
+        "check_duplicates": True,
+        "check_completeness": False,
+        "columns": {
+            "id": {
+                "type": IntegerType(),
+                "min_val": 1,
+                "allow_na": False,
+                "optional": False,
+            },
+            "region": {
+                "type": StringType(),
+                "allowed_values": regions,
+                "allow_na": False,
+                "optional": False,
+            },
+            "sex": {
+                "type": StringType(),
+                "allowed_values": sexes,
+                "allow_na": False,
+                "optional": False,
+            },
+            "measure": {
+                "type": StringType(),
+                "allowed_values": measures,
+                "allow_na": False,
+                "optional": False,
+            },
+            "count": {
+                "type": IntegerType(),
+                "min_val": 0,
+                "allow_na": False,
+                "optional": False,
+            },
+        },
+    }
+    return long_schema
+
+
 def create_long_dataframe(rows_per_group, measure_count, region_count):
     regions, sexes, measures = create_regions_sexes_measures(region_count, measure_count)
     long_dataframe = pd.DataFrame(
@@ -185,6 +229,47 @@ def create_wide_schema(region_count, measure_count):
     return wide_schema
 
 
+def create_wide_schema_pyspark(region_count, measure_count):
+    from pyspark.sql.types import IntegerType, StringType
+
+    regions, sexes, measures = create_regions_sexes_measures(region_count, measure_count)
+
+    wide_schema = {
+        "check_duplicates": True,
+        "check_completeness": False,
+        "columns": {
+            "id": {
+                "type": IntegerType(),
+                "min_val": 1,
+                "allow_na": False,
+                "optional": False,
+            },
+            "region": {
+                "type": StringType(),
+                "allowed_values": regions,
+                "allow_na": False,
+                "optional": False,
+            },
+            "sex": {
+                "type": StringType(),
+                "allowed_values": sexes,
+                "allow_na": False,
+                "optional": False,
+            },
+            **{
+                measure: {
+                    "type": IntegerType(),
+                    "min_val": 0,
+                    "allow_na": False,
+                    "optional": False,
+                }
+                for measure in measures
+            },
+        },
+    }
+    return wide_schema
+
+
 def create_wide_dataframe(rows_per_group, measure_count, region_count):
     regions, sexes, measures = create_regions_sexes_measures(region_count, measure_count)
     wide_dataframe = pd.DataFrame(
@@ -208,14 +293,17 @@ def create_wide_dataframe(rows_per_group, measure_count, region_count):
 def validate_and_time_dataframe(
     rows_per_group, measure_count, region_count, n_iterations, dataframe_library, dataframe_shape
 ):
+    schema_fn = None
     if dataframe_shape == "wide":
         df = create_wide_dataframe(rows_per_group, measure_count, region_count)
-        schema = create_wide_schema(region_count, measure_count)
+        schema_fn = create_wide_schema
     elif dataframe_shape == "long":
         df = create_long_dataframe(rows_per_group, measure_count, region_count)
-        schema = create_long_schema(region_count, measure_count)
+        schema_fn = create_long_schema
     else:
         raise ValueError("dataframe_shape must be either 'wide' or 'long'")
+
+    schema = schema_fn(region_count, measure_count)
 
     validator_class = DataValidator
     if dataframe_library == "polars":
@@ -226,6 +314,10 @@ def validate_and_time_dataframe(
 
         spark = SparkSession.builder.getOrCreate()
         df = spark.createDataFrame(df)
+        if dataframe_shape == "wide":
+            schema = create_wide_schema_pyspark(region_count, measure_count)
+        else:
+            schema = create_long_schema_pyspark(region_count, measure_count)
         validator_class = PySparkValidator
     elif dataframe_library != "pandas" and dataframe_library != "pyspark":
         raise ValueError("dataframe_library must be either 'pandas', 'polars', or 'pyspark'")
@@ -240,7 +332,11 @@ def validate_and_time_dataframe(
 
     elapsed_mean = statistics.fmean(timings)
     elapsed_std = statistics.stdev(timings) if len(timings) > 1 else 0.0
-    print(f"Dataframe shape ({dataframe_library}, {dataframe_shape}): {df.shape}")
+    if dataframe_library == "pyspark":
+        dataframe_shape_display = f"({df.count()}, {len(df.columns)})"
+    else:
+        dataframe_shape_display = str(df.shape)
+    print(f"Dataframe shape ({dataframe_library}, {dataframe_shape}): {dataframe_shape_display}")
     print(f"Validation time: mean={elapsed_mean:.6f}s, std={elapsed_std:.6f}s (n={n_iterations})")
 
     return {
@@ -504,6 +600,8 @@ if __name__ == "__main__":
             ("pandas", "long"),
             ("polars", "wide"),
             ("polars", "long"),
+            ("pyspark", "wide"),
+            ("pyspark", "long"),
         ],
         "x_axis_mode": "data_points",
         "plot_title": "Baseline validation runtime\nLine = mean, shaded band = +/- 1 SD",
